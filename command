@@ -65,3 +65,12 @@
    65  git push
    66  history
    67  history > commands.txt
+   68  ssh-add "C:\Users\vigne\myKeys"
+   69  ssh -T git@github.com
+   70  git pull
+   71  git push
+   72  eval "$(ssh-agent -s)
+   73  notepad ~/.bashrc
+   74  echo $SHELL
+   75  nano ~/.bashrc
+   76  history > command
