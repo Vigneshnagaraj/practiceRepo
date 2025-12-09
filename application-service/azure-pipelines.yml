@@ -1,0 +1,154 @@
+trigger:
+- main
+
+variables:
+  # Registry and Repository Details
+  acrName: 'practiceregg.azurecr.io'
+  repositoryName: 'praticeregg'
+  helmChartRepo: 'practiceregg'
+  tag: '$(Build.BuildId)'
+  #chartPath: 'application-service/k8s/app-service' # Path to your Helm chart directory
+  appName: 'app-service'
+
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+stages:
+# - stage: LabelName
+#   jobs:
+#   - job: LabelNameJob
+#     steps:
+#     - script: echo "LabelName:$(appName)-$(Build.BuildId)"
+#       displayName: 'Display Label Name'
+#     - script: echo "ls $(Build.ArtifactStagingDirectory)"  
+
+- stage: DockerBuild
+  jobs:
+  - job: DkrBuildJob
+    steps:
+      - task: Docker@2
+        displayName: 'Build and Push Application Docker Image'
+        inputs:
+          containerRegistry: 'myService' 
+          command: 'buildAndPush' 
+          repository: '$(repositoryName)'
+          dockerfile: '$(Build.SourcesDirectory)/application-service/Dockerfile' 
+          tags: |
+            $(tag)
+            1.0.0
+      
+      - script: echo "##vso[task.setvariable variable=imageTag]$(acrName)/$(repositoryName):$(tag)"
+        displayName: 'Set Image Tag Variable'
+
+- stage: HelmPkg_and_Push
+  dependsOn: DockerBuild
+  jobs:
+  - job: HelmPackageJob
+    steps:
+      # - task: HelmDeploy@0
+      #   displayName: 'Package Helm Chart'
+      #   inputs:
+      #    command: 'package'
+      #    chartPath: './charts/$(appName)'
+      #   # The 'version' flag ensures the package uses the pipeline build ID as the chart version
+      #    arguments: '--version $(tag)' 
+
+      #   # The resulting chart file will be named like 'my-chart-$(tag).tgz'
+      - task: HelmInstaller@1
+        inputs:
+          helmVersionToInstall: '3.9.0'
+
+      - script: |         
+            echo "Injecting image reference into values.yaml..."
+            # cd $(Build.SourcesDirectory)/application-service/k8s/app-service
+            # ls -ltr
+            sed -i "s|repository:.*|repository: $(acrName)/$(repositoryName)|" $(Build.SourcesDirectory)/application-service/k8s/app-service/values.yaml
+            sed -i "s|tag:.*|tag: $(tag)|" $(Build.SourcesDirectory)/application-service/k8s/app-service/values.yaml
+            #   cat values.yaml
+            
+            echo "Packaging Helm chart..."
+            helm package $(Build.SourcesDirectory)/application-service/k8s/app-service --version $(tag) --destination $(Build.ArtifactStagingDirectory)
+               
+        displayName: 'Package Helm Chart with Updated Image Reference'  
+
+      - task: AzureCLI@2
+        displayName: 'Helm Registry Login and Push'
+        inputs:
+         azureSubscription: 'newService' # Use an Azure Resource Manager Service Connection
+         scriptType: 'bash'
+         scriptLocation: 'inlineScript'
+         inlineScript: |
+          echo "Logging into ACR using Azure CLI..."
+          # Use Azure CLI to log in for Helm OCI push
+          az acr login --name $(helmChartRepo)
+                  
+
+          echo "Pushing Chart to OCI Registry..."               
+
+          helm push $(Build.ArtifactStagingDirectory)/$(appName)*.tgz oci://$(acrName)/$(helmChartRepo)
+
+
+
+# - stage: pushPkg
+#   dependsOn: HelmPkg
+#   jobs:
+#   - job: HelmPushJob
+#     steps:
+#       - task: AzureCLI@2
+#         displayName: 'Helm Registry Login and Push'
+#         inputs:
+#          azureSubscription: 'myResource' # Use an Azure Resource Manager Service Connection
+#          scriptType: 'bash'
+#          scriptLocation: 'inlineScript'
+#          inlineScript: |
+#           echo "Logging into ACR using Azure CLI..."
+#           # Use Azure CLI to log in for Helm OCI push
+#           az acr login --name $(helmChartRepo)
+                  
+
+#           echo "Pushing Chart to OCI Registry..."
+
+#           ls -ltr $(Build.ArtifactStagingDirectory)         
+
+#           helm push $(Build.ArtifactStagingDirectory) oci://$(acrName)/$(helmChartRepo)
+
+- stage: DeployPkg
+  dependsOn: HelmPkg_and_Push
+  jobs:
+  - job: Logink8sJob
+    steps:
+      - task: Kubernetes@1
+        displayName: 'Kubernetes Cluster Login'
+        inputs:
+          connectionType: 'Azure Resource Manager'
+          kubernetesCluster: 'myown-cluster'
+          namespace: 'default'
+          azureSubscription: 'newService'
+          azureSubscriptionendpoint: 'newService'
+          azureResourceGroup: 'aks-grp'
+  # - job: DeployJob
+  #   dependsOn: Logink8sJob
+  #   steps:
+      - task: AzureCLI@2
+        displayName: 'Deploy Helm Chart from ACR'
+        inputs:
+         azureSubscription: 'newService' # Use an Azure Resource Manager Service Connection
+         scriptType: 'bash'
+         scriptLocation: 'inlineScript'
+         inlineScript: |
+            echo "Logging into ACR using Azure CLI..."
+            az acr login --name $(helmChartRepo)
+
+            echo "Pulling and Deploying Helm Chart..."
+            helm pull oci://$(acrName)/$(helmChartRepo)/$(appName) --version $(tag) --untar
+            az aks get-credentials --resource-group aks-grp --name myown-cluster
+            helm upgrade --install $(appName) ./$(appName) --namespace default
+
+          #helm repo add $(helmChartRepo) oci://$(acrName)/$(helmChartRepo)
+
+          #helm pull oci://$(acrName)/$(helmChartRepo)/$(appName) --version $(tag) --untar
+
+          #helm upgrade --install $(appName) ./$(appName) --namespace default
+
+            
